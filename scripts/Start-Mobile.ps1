@@ -64,7 +64,21 @@ try {
         & flutter test
         if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
     }
-    $run = @('run', "--dart-define=API_URL=$ApiUrl")
+    if (-not $Device -or $Device -eq 'android') {
+        $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+        if (Test-Path -LiteralPath $adb) {
+            Write-Host 'Waiting for Android device/emulator to finish booting...'
+            & $adb wait-for-device
+            $online = @(& $adb devices | Select-String '^([^\s]+)\s+device$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if ($online.Count -gt 0) {
+                $Device = $online[0]
+                & $adb -s $Device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+                & $adb -s $Device shell input keyevent KEYCODE_WAKEUP
+                & $adb -s $Device shell wm dismiss-keyguard
+            }
+        }
+    }
+    $run = @('run', '--no-enable-impeller', "--dart-define=API_URL=$ApiUrl")
     if ($Device) { $run += @('-d', $Device) }
     & flutter @run
     if ($LASTEXITCODE -ne 0) { throw 'Flutter did not start. Check flutter devices and the output above.' }

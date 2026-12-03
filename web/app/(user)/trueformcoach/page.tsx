@@ -13,13 +13,15 @@ type Run = {
   detector: PoseDetector | null; timer: ReturnType<typeof setTimeout> | null;
   job: Promise<void> | null; sequence: number; started: number;
 };
-type Mode = "idle" | "starting" | "live" | "stopped" | "saving" | "clip";
+type Mode = "idle" | "requesting_permission" | "starting" | "live" | "stopped" | "saving" | "clip";
+type CameraIssue = "none" | "permission_denied" | "no_camera" | "device_error";
 const links = [["shoulder", "elbow"], ["elbow", "wrist"], ["shoulder", "hip"], ["hip", "knee"], ["knee", "ankle"]];
 
 function stopCamera(run: Run) {
   run.stopped = true;
   if (run.timer !== null) clearTimeout(run.timer);
   run.stream?.getTracks().forEach(track => track.stop());
+  run.stream = null;
 }
 async function loadDetector(): Promise<PoseDetector> {
   const tf = await import("@tensorflow/tfjs");
@@ -85,6 +87,59 @@ function disposeDetector(run: Run) {
   detector?.dispose();
 }
 
+function classifyCameraError(e: unknown): { issue: CameraIssue; text: string } {
+  if (e instanceof DOMException) {
+    switch (e.name) {
+      case "NotAllowedError":
+      case "PermissionDeniedError":
+        return {
+          issue: "permission_denied",
+          text: "Quyền truy cập camera bị từ chối. Hãy cho phép quyền Camera trên thanh địa chỉ trình duyệt rồi thử lại.",
+        };
+      case "NotFoundError":
+      case "DevicesNotFoundError":
+        return {
+          issue: "no_camera",
+          text: "Không tìm thấy thiết bị camera. Kiểm tra kết nối webcam hoặc dùng ca phát lại.",
+        };
+      case "NotReadableError":
+      case "TrackStartError":
+        return {
+          issue: "device_error",
+          text: "Camera đang bị ứng dụng hoặc tab khác sử dụng. Hãy đóng ứng dụng đó rồi thử lại.",
+        };
+      case "SecurityError":
+        return {
+          issue: "device_error",
+          text: "Trình duyệt chặn camera do kết nối không an toàn. Cần mở qua localhost hoặc HTTPS.",
+        };
+      case "OverconstrainedError":
+        return {
+          issue: "device_error",
+          text: "Camera không hỗ trợ cấu hình khung hình yêu cầu.",
+        };
+    }
+  }
+  return {
+    issue: "device_error",
+    text: e instanceof Error ? e.message : "Đã xảy ra lỗi. Vui lòng thử lại.",
+  };
+}
+
+async function openCameraStream(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && (e.name === "OverconstrainedError" || e.name === "ConstraintNotSatisfiedError")) {
+      return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+    throw e;
+  }
+}
+
 const message = (e: unknown) => e instanceof Error ? e.message : "Đã xảy ra lỗi. Vui lòng thử lại.";
 
 export default function CoachPage() {
@@ -95,6 +150,7 @@ export default function CoachPage() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [exerciseId, setExerciseId] = useState(0);
   const [mode, setMode] = useState<Mode>("idle");
+  const [cameraIssue, setCameraIssue] = useState<CameraIssue>("none");
   const [ratio, setRatio] = useState("16 / 9");
   const [latest, setLatest] = useState<PoseStep | null>(null);
   const [saved, setSaved] = useState<Finished | null>(null);
@@ -155,32 +211,71 @@ export default function CoachPage() {
 
   async function start() {
     if (runRef.current || !exerciseId) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError("Camera trình duyệt cần localhost hoặc HTTPS."); return;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setCameraIssue("device_error");
+      setError("Camera trình duyệt cần chạy qua localhost hoặc HTTPS.");
+      return;
     }
     const run: Run = { stopped: false, id: null, stream: null, detector: null, timer: null, job: null, sequence: 0, started: 0 };
-    runRef.current = run; setMode("starting"); setError(""); setLatest(null); setSaved(null);
+    runRef.current = run;
+    setMode("requesting_permission");
+    setCameraIssue("none");
+    setError("");
+    setLatest(null);
+    setSaved(null);
+
     try {
-      run.stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: { ideal: "environment" } }, audio: false,
-      });
-      if (run.stopped || !video.current) { stopCamera(run); return; }
+      if (navigator.permissions?.query) {
+        try {
+          const perm = await navigator.permissions.query({ name: "camera" as PermissionName });
+          if (perm.state === "denied") {
+            throw new DOMException("Camera permission denied", "NotAllowedError");
+          }
+        } catch (permErr) {
+          if (permErr instanceof DOMException && permErr.name === "NotAllowedError") throw permErr;
+        }
+      }
+
+      run.stream = await openCameraStream();
+      if (run.stopped || !video.current) {
+        throw new Error("Đã hủy mở camera.");
+      }
+
+      setMode("starting");
       video.current.srcObject = run.stream;
       await video.current.play();
-      if (run.stopped) return;
+      if (video.current.readyState < 1 && !video.current.videoWidth) {
+        await mediaEvent(video.current, "loadedmetadata", () => {});
+      }
+      if (run.stopped || !video.current) {
+        throw new Error("Đã hủy mở camera.");
+      }
+
       setRatio(`${video.current.videoWidth || 640} / ${video.current.videoHeight || 480}`);
       run.detector = await loadDetector();
-      if (run.stopped) { disposeDetector(run); return; }
+      if (run.stopped) {
+        throw new Error("Đã hủy mở camera.");
+      }
       run.id = (await coachApi.start(exerciseId)).sessionId;
-      if (run.stopped) { await coachApi.cancel(run.id).catch(() => {}); return; }
+      if (run.stopped) {
+        throw new Error("Đã hủy mở camera.");
+      }
       run.started = performance.now();
-      setMode("live"); tick(run);
+      setMode("live");
+      tick(run);
     } catch (e) {
       stopCamera(run);
+      if (video.current) video.current.srcObject = null;
       disposeDetector(run);
       if (run.id) void coachApi.cancel(run.id).catch(() => {});
       if (runRef.current === run) {
-        runRef.current = null; setError(message(e)); setMode("idle");
+        runRef.current = null;
+        if (mounted.current) {
+          const classified = classifyCameraError(e);
+          setCameraIssue(classified.issue);
+          setError(classified.text);
+          setMode("idle");
+        }
       }
     }
   }
@@ -280,6 +375,13 @@ export default function CoachPage() {
   }
 
   const hint = feedbackLabel(latest?.feedbackCode);
+  const idleMessage = cameraIssue === "permission_denied"
+    ? "Quyền camera bị từ chối"
+    : cameraIssue === "no_camera"
+      ? "Không tìm thấy camera"
+      : cameraIssue === "device_error"
+        ? "Không thể kết nối camera"
+        : "Camera đang tắt";
   return <div className="page">
     <p className="muted small">FITNESS & LIFESTYLE / LUYỆN TẬP</p>
     <h1 className="page-title">AI Coach</h1>
@@ -294,11 +396,14 @@ export default function CoachPage() {
         <div className="coach-camera" style={{ aspectRatio: ratio }}>
           <video ref={video} muted playsInline aria-label="Khung hình camera tập luyện" />
           <canvas ref={canvas} aria-hidden="true" />
-          {mode === "idle" && <div className="coach-camera-empty">Camera đang tắt</div>}
+          {mode === "idle" && <div className="coach-camera-empty">{idleMessage}</div>}
+          {mode === "requesting_permission" && <div className="coach-camera-empty">Đang xin quyền truy cập camera…</div>}
           {mode === "starting" && <div className="coach-camera-empty">Đang mở camera và tải mô hình…</div>}
         </div>
         <div className="row coach-actions">
-          {mode === "idle" && <button className="btn" disabled={!exerciseId || replayBusy} onClick={start}>Bắt đầu camera</button>}
+          {mode === "idle" && <button className="btn" disabled={!exerciseId || replayBusy} onClick={start}>
+            {cameraIssue === "none" ? "Bắt đầu camera" : "Thử lại camera"}
+          </button>}
           {(mode === "live" || mode === "stopped") && <>
             <button className="btn" onClick={() => end(true)}>Kết thúc và lưu</button>
             <button className="btn ghost" onClick={() => end(false)}>Hủy buổi tập</button>

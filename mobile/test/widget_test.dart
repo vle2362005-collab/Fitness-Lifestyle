@@ -1,5 +1,8 @@
+import 'package:fitness_lifestyle/api.dart';
+import 'package:fitness_lifestyle/live_coach.dart';
 import 'package:fitness_lifestyle/main.dart';
 import 'package:fitness_lifestyle/models.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -23,5 +26,33 @@ void main() {
     expect(step.angle, isNull);
     expect(step.completed, 1);
     expect(step.phaseLabel, 'Mất dấu');
+  });
+
+  testWidgets('live coach shows camera controls, lens toggle, and retry on failure', (tester) async {
+    final api = FitnessApi();
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      home: LiveCoachPage(
+        exercise: exercises.firstWhere((e) => e.coachKey == 'squat'),
+        api: api,
+        account: const Account('tester', 'token'),
+        onShare: (_, _) {},
+      ),
+    ));
+
+    expect(find.text('Camera đang tắt'), findsOneWidget);
+    expect(find.text('Bắt đầu camera'), findsOneWidget);
+    expect(find.text('Camera sau'), findsOneWidget);
+
+    await tester.tap(find.text('Camera sau'));
+    await tester.pump();
+    expect(find.text('Camera trước'), findsOneWidget);
+
+    await tester.tap(find.text('Bắt đầu camera'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Không thể kết nối camera'), findsOneWidget);
+    expect(find.text('Thử lại'), findsOneWidget);
+    expect(find.text('Thử dữ liệu mẫu'), findsOneWidget);
   });
 }

@@ -1,5 +1,6 @@
-﻿using FitnessLifestyle.API.Data;
+using FitnessLifestyle.API.Data;
 using FitnessLifestyle.API.Models;
+using FitnessLifestyle.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -25,66 +26,77 @@ public class ExerciseUploadDto
 [ApiController]
 public class ExerciseController : ControllerBase
 {
+    public const string AllExercisesCacheKey = "exercises:all";
+    private static readonly TimeSpan ExercisesCacheTtl = TimeSpan.FromHours(12);
     private static readonly string[] ImageFormFieldNames = ["ImageFile", "imageFile", "image", "file", "exerciseImage"];
     private static readonly string[] AllowedImageExtensions = [".jpg", ".jpeg", ".png", ".gif", ".webp"];
 
     private readonly ApplicationDbContext _context;
     private readonly IWebHostEnvironment _environment;
+    private readonly ICacheService _cache;
 
-    public ExerciseController(ApplicationDbContext context, IWebHostEnvironment environment)
+    public ExerciseController(ApplicationDbContext context, IWebHostEnvironment environment, ICacheService cache)
     {
         _context = context;
         _environment = environment;
+        _cache = cache;
     }
+
+    // Đọc danh sách bài tập qua Redis (TTL 12h), chống Cache Stampede bằng SemaphoreSlim trong RedisCacheService.
+    private Task<List<Exercise>> GetAllExercisesCachedAsync(CancellationToken ct) =>
+        _cache.GetOrSetAsync(
+            AllExercisesCacheKey,
+            token => _context.Exercises.AsNoTracking().OrderByDescending(e => e.Id).ToListAsync(token),
+            ExercisesCacheTtl,
+            ct);
 
     [HttpGet]
     [AllowAnonymous]
-    public async Task<IActionResult> GetAll([FromQuery] string? category, [FromQuery] string? search)
+    public async Task<IActionResult> GetAll([FromQuery] string? category, [FromQuery] string? search, CancellationToken ct)
     {
-        var query = _context.Exercises.AsNoTracking().AsQueryable();
+        IEnumerable<Exercise> exerciseEntities = await GetAllExercisesCachedAsync(ct);
 
         if (!string.IsNullOrWhiteSpace(category))
         {
-            var normalizedCategory = category.Trim().ToLower();
-            query = query.Where(e => e.Category != null && e.Category.ToLower() == normalizedCategory);
+            var normalizedCategory = category.Trim();
+            exerciseEntities = exerciseEntities.Where(e =>
+                e.Category != null && e.Category.Equals(normalizedCategory, StringComparison.OrdinalIgnoreCase));
         }
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var keyword = search.Trim().ToLower();
-            query = query.Where(e =>
-                e.Name.ToLower().Contains(keyword) ||
-                (e.Description != null && e.Description.ToLower().Contains(keyword)) ||
-                (e.Category != null && e.Category.ToLower().Contains(keyword)));
+            var keyword = search.Trim();
+            exerciseEntities = exerciseEntities.Where(e =>
+                e.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                (e.Description != null && e.Description.Contains(keyword, StringComparison.OrdinalIgnoreCase)) ||
+                (e.Category != null && e.Category.Contains(keyword, StringComparison.OrdinalIgnoreCase)));
         }
-
-        var exerciseEntities = await query
-            .OrderByDescending(e => e.Id)
-            .ToListAsync();
 
         return Ok(exerciseEntities.Select(ToResponse));
     }
 
     [HttpGet("categories")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetCategories()
+    public async Task<IActionResult> GetCategories(CancellationToken ct)
     {
-        var categories = await _context.Exercises
-            .AsNoTracking()
-            .Where(e => e.Category != null && e.Category != "")
+        var exercises = await GetAllExercisesCachedAsync(ct);
+        var categories = exercises
+            .Where(e => !string.IsNullOrWhiteSpace(e.Category))
             .Select(e => e.Category!)
             .Distinct()
             .OrderBy(c => c)
-            .ToListAsync();
+            .ToList();
 
         return Ok(categories);
     }
 
     [HttpGet("{id:int}")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetById(int id)
+    public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
-        var exercise = await _context.Exercises.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id);
+        var exercises = await GetAllExercisesCachedAsync(ct);
+        var exercise = exercises.FirstOrDefault(e => e.Id == id)
+            ?? await _context.Exercises.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
         return exercise == null ? NotFound(new { message = "Không tìm thấy bài tập." }) : Ok(ToResponse(exercise));
     }
 
@@ -113,6 +125,7 @@ public class ExerciseController : ControllerBase
 
         _context.Exercises.Add(exercise);
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllExercisesCacheKey);
 
         return Ok(new { message = "Thêm bài tập thành công!", exercise = ToResponse(exercise) });
     }
@@ -148,6 +161,7 @@ public class ExerciseController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllExercisesCacheKey);
 
         return Ok(new { message = "Cập nhật bài tập thành công!", exercise = ToResponse(exercise) });
     }
@@ -173,6 +187,7 @@ public class ExerciseController : ControllerBase
 
         exercise.ImageUrl = imageResult.Url ?? string.Empty;
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllExercisesCacheKey);
         DeleteLocalFile(oldImageUrl);
 
         return Ok(new
@@ -194,6 +209,7 @@ public class ExerciseController : ControllerBase
         var oldImageUrl = exercise.ImageUrl;
         exercise.ImageUrl = string.Empty;
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllExercisesCacheKey);
         DeleteLocalFile(oldImageUrl);
 
         return Ok(new { message = "Đã xóa ảnh bài tập.", exercise = ToResponse(exercise) });
@@ -209,6 +225,7 @@ public class ExerciseController : ControllerBase
         var oldImageUrl = exercise.ImageUrl;
         _context.Exercises.Remove(exercise);
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllExercisesCacheKey);
         DeleteLocalFile(oldImageUrl);
 
         return Ok(new { message = "Đã xóa bài tập!" });

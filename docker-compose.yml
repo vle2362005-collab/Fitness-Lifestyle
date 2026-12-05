@@ -1,0 +1,9 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: fitness-lifestyle-redis
+    ports:
+      - "6379:6379"
+    # Chống Out-Of-Memory (OOM) Crash: giới hạn RAM tối đa 256MB và tự động thu hồi key ít dùng nhất (LRU)
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly no
+    restart: unless-stopped

@@ -68,6 +68,12 @@ builder.Services.AddSwaggerGen(c =>
 
 builder.Services.AddScoped<IFitnessService, FitnessService>();
 builder.Services.AddSingleton<CoachSessions>();
+builder.Services.AddStackExchangeRedisCache(options =>
+{
+    options.Configuration = builder.Configuration.GetConnectionString("Redis")
+        ?? "localhost:6379,abortConnect=false,connectTimeout=1000,syncTimeout=1000";
+});
+builder.Services.AddSingleton<ICacheService, RedisCacheService>();
 
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"),

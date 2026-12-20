@@ -74,7 +74,6 @@ class _FitnessHomeState extends State<FitnessHome> {
   @override
   Widget build(BuildContext context) {
     final account = _account;
-    final account = _account;
     final pages = [
       _landing(),
       _catalog(),

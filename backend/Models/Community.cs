@@ -11,6 +11,7 @@ public sealed class CommunityPost
     public string? ExerciseName { get; set; }
     public int? Reps { get; set; }
     public double? DurationSeconds { get; set; }
+    public string? ImageUrl { get; set; }
     public ICollection<CommunityComment> Comments { get; set; } = new List<CommunityComment>();
     public ICollection<CommunityLike> Likes { get; set; } = new List<CommunityLike>();
 }

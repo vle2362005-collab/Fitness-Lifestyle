@@ -1,5 +1,6 @@
-﻿using FitnessLifestyle.API.Data;
+using FitnessLifestyle.API.Data;
 using FitnessLifestyle.API.Models;
+using FitnessLifestyle.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -15,32 +16,43 @@ public class LogNutritionDto
     public DateTime? Date { get; set; }
 }
 
+public class UpdateNutritionDto
+{
+    public double? Quantity { get; set; }
+    public MealType? MealType { get; set; }
+}
+
 [Route("api/[controller]")]
 [ApiController]
 [Authorize]
 public class NutritionController : ControllerBase
 {
     private readonly ApplicationDbContext _context;
+    private readonly ICacheService _cache;
 
-    public NutritionController(ApplicationDbContext context)
+    public NutritionController(ApplicationDbContext context, ICacheService cache)
     {
         _context = context;
+        _cache = cache;
     }
 
     [HttpGet("foods")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetFoods([FromQuery] string? search)
+    public async Task<IActionResult> GetFoods([FromQuery] string? search, CancellationToken ct)
     {
-        var query = _context.Foods.AsNoTracking().AsQueryable();
+        IEnumerable<Food> foods = await _cache.GetOrSetAsync(
+            FoodController.AllFoodsCacheKey,
+            token => _context.Foods.AsNoTracking().OrderBy(f => f.Name).ToListAsync(token),
+            FoodController.FoodsCacheTtl,
+            ct);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var keyword = search.Trim().ToLower();
-            query = query.Where(f => f.Name.ToLower().Contains(keyword));
+            var keyword = search.Trim();
+            foods = foods.Where(f => f.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
         }
 
-        var foods = await query.OrderBy(f => f.Name).ToListAsync();
-        return Ok(foods);
+        return Ok(foods.ToList());
     }
 
     [HttpGet]
@@ -128,6 +140,31 @@ public class NutritionController : ControllerBase
         await _context.SaveChangesAsync();
 
         return Ok(new { message = "Lưu bữa ăn thành công!", logId = log.Id });
+    }
+
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> UpdateLog(int id, [FromBody] UpdateNutritionDto request)
+    {
+        var userId = GetCurrentUserId();
+        if (userId == null) return Unauthorized(new { message = "Token không hợp lệ." });
+
+        var log = await _context.NutritionLogs.FirstOrDefaultAsync(n => n.Id == id && n.UserId == userId.Value);
+        if (log == null) return NotFound(new { message = "Không tìm thấy nhật ký dinh dưỡng." });
+
+        if (request.Quantity.HasValue)
+        {
+            if (request.Quantity.Value <= 0)
+                return BadRequest(new { message = "Số lượng khẩu phần phải lớn hơn 0." });
+            log.Quantity = request.Quantity.Value;
+        }
+
+        if (request.MealType.HasValue)
+        {
+            log.MealType = request.MealType.Value;
+        }
+
+        await _context.SaveChangesAsync();
+        return Ok(new { message = "Đã cập nhật bữa ăn!" });
     }
 
     [HttpDelete("{id:int}")]

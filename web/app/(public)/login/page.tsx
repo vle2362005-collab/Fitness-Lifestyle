@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { Dumbbell } from "lucide-react";
 import { useAuth } from "@/app/components/AuthProvider";
 import { isAdminRole } from "@/services/api";
 
@@ -23,7 +22,7 @@ export default function LoginPage() {
       const session = await login(usernameOrEmail, password);
       router.push(isAdminRole(session.role) ? "/admin" : "/dashboard");
     } catch (err: any) {
-      setError(err?.message || "Đăng nhập thất bại. Vui lòng kiểm tra tài khoản hoặc thử lại sau.");
+      setError(err?.message || "Đăng nhập không thành công, vui lòng kiểm tra lại tài khoản");
     } finally {
       setLoading(false);
     }
@@ -32,22 +31,41 @@ export default function LoginPage() {
   return (
     <main className="auth-shell">
       <form className="card auth-card stack" onSubmit={handleSubmit}>
-        <div className="row">
-          <span className="logo-mark"><Dumbbell size={20} /></span>
-          <div>
-            <h1 className="card-title">Đăng nhập</h1>
-            <p className="muted small">Tiếp tục hành trình tập luyện và dinh dưỡng cá nhân hóa.</p>
-          </div>
+        <div>
+          <h1 className="card-title" style={{ fontSize: 20, marginBottom: 4 }}>Đăng nhập</h1>
+          <p className="muted small" style={{ margin: 0 }}>Truy cập lịch sử tập luyện, AI Coach và nhật ký dinh dưỡng</p>
         </div>
         {error && <div className="notice error">{error}</div>}
-        <label className="label">Username hoặc email
-          <input className="input" value={usernameOrEmail} onChange={(e) => setUsernameOrEmail(e.target.value)} placeholder="admin hoặc email" />
+        <label className="label">
+          Tên đăng nhập hoặc email
+          <input
+            className="input"
+            value={usernameOrEmail}
+            onChange={(e) => setUsernameOrEmail(e.target.value)}
+            placeholder="username hoặc email"
+            required
+          />
         </label>
-        <label className="label">Mật khẩu
-          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mật khẩu" />
+        <label className="label">
+          Mật khẩu
+          <input
+            className="input"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Nhập mật khẩu"
+            required
+          />
         </label>
-        <button className="btn full" disabled={loading}>{loading ? "Đang đăng nhập..." : "Đăng nhập"}</button>
-        <p className="muted small">Chưa có tài khoản? <Link href="/register"><strong>Đăng ký</strong></Link></p>
+        <button className="btn full" disabled={loading}>
+          {loading ? "Đang đăng nhập…" : "Đăng nhập"}
+        </button>
+        <p className="muted small" style={{ margin: 0 }}>
+          Chưa có tài khoản?{" "}
+          <Link href="/register" style={{ color: "var(--text-strong)", fontWeight: 500 }}>
+            Tạo tài khoản
+          </Link>
+        </p>
       </form>
     </main>
   );

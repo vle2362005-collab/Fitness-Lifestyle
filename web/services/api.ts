@@ -144,7 +144,10 @@ export const api = {
   profile: {
     get: () => apiFetch<MedicalProfile>("/Profile"),
     upsert: (payload: { height: number; weight: number; age: number; gender: number; activityLevel: number; goal: number }) =>
-      apiFetch<{ message: string; profile: MedicalProfile }>("/Profile", { method: "POST", body: jsonBody(payload) })
+      apiFetch<{ message: string; profile: MedicalProfile }>("/Profile", { method: "POST", body: jsonBody(payload) }),
+    uploadAvatar: (formData: FormData) =>
+      apiFetch<{ message: string; avatarUrl: string; profile: MedicalProfile }>("/Profile/avatar", { method: "POST", body: formData }),
+    removeAvatar: () => apiFetch<{ message: string; profile: MedicalProfile }>("/Profile/avatar", { method: "DELETE" })
   },
 
   exercises: {
@@ -210,10 +213,17 @@ export const api = {
 
   nutrition: {
     foods: (search?: string) => apiFetch<Food[]>(`/Nutrition/foods${search ? `?search=${encodeURIComponent(search)}` : ""}`),
-    logs: () => apiFetch<NutritionLog[]>("/Nutrition"),
+    logs: (from?: string, to?: string) => {
+      const qs = new URLSearchParams();
+      if (from) qs.set("from", from);
+      if (to) qs.set("to", to);
+      return apiFetch<NutritionLog[]>(`/Nutrition${qs.toString() ? `?${qs}` : ""}`);
+    },
     summary: (date?: string) => apiFetch<NutritionSummary>(`/Nutrition/summary${date ? `?date=${encodeURIComponent(date)}` : ""}`),
     log: (payload: { foodId: number; quantity: number; mealType: number; date?: string }) =>
       apiFetch<{ message: string; logId: number }>("/Nutrition", { method: "POST", body: jsonBody(payload) }),
+    update: (id: number, payload: { mealType?: number; quantity?: number }) =>
+      apiFetch<{ message: string }>(`/Nutrition/${id}`, { method: "PUT", body: jsonBody(payload) }),
     remove: (id: number) => apiFetch<{ message: string }>(`/Nutrition/${id}`, { method: "DELETE" })
   },
 
@@ -229,9 +239,5 @@ export const api = {
     users: (search?: string) => apiFetch<AdminUser[]>(`/Admin/users${search ? `?search=${encodeURIComponent(search)}` : ""}`),
     updateRole: (id: number, role: 0 | 1) => apiFetch<{ message: string; userId: number; role: string }>(`/Admin/users/${id}/role`, { method: "PUT", body: jsonBody({ role }) }),
     removeUser: (id: number) => apiFetch<{ message: string }>(`/Admin/users/${id}`, { method: "DELETE" })
-  },
-
-  chat: {
-    ask: (message: string) => apiFetch<{ answer?: string; message?: string; response?: string; reply?: string }>("/Chat/ask", { method: "POST", body: jsonBody({ message, question: message }) })
   }
 };

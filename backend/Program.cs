@@ -1,9 +1,12 @@
 using FitnessLifestyle.Coach;
+using FitnessLifestyle.API.Controllers;
 using FitnessLifestyle.API.Data;
 using FitnessLifestyle.API.Models;
 using FitnessLifestyle.API.Services;
+using FitnessLifestyle.API.Services.PoseCoach;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -68,6 +71,12 @@ builder.Services.AddSwaggerGen(c =>
 
 builder.Services.AddScoped<IFitnessService, FitnessService>();
 builder.Services.AddSingleton<CoachSessions>();
+builder.Services.AddStackExchangeRedisCache(options =>
+{
+    options.Configuration = builder.Configuration.GetConnectionString("Redis")
+        ?? "localhost:6379,abortConnect=false,connectTimeout=1000,syncTimeout=1000";
+});
+builder.Services.AddSingleton<ICacheService, RedisCacheService>();
 
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"),
@@ -142,7 +151,19 @@ app.UseCors("AllowWebAndMobile");
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-app.MapGet("/health", () => Results.Ok(new { status = "ok", coach = PoseReplay.EngineVersion }));
+app.MapGet("/health", async (IDistributedCache distributedCache, CancellationToken ct) =>
+{
+    var redisStatus = "connected";
+    try
+    {
+        await distributedCache.GetAsync("__health__", ct);
+    }
+    catch
+    {
+        redisStatus = "degraded";
+    }
+    return Results.Ok(new { status = "ok", coach = PoseReplay.EngineVersion, redis = redisStatus });
+});
 app.MapGet("/ready", async (ApplicationDbContext db, CancellationToken ct) =>
 {
     try
@@ -199,6 +220,25 @@ static async Task SeedReferenceDataAsync(IServiceProvider services, IWebHostEnvi
 {
     using var scope = services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+    try
+    {
+        await db.Database.ExecuteSqlRawAsync("""
+            IF OBJECT_ID(N'[CommunityPosts]', N'U') IS NOT NULL
+               AND COL_LENGTH('CommunityPosts', 'ImageUrl') IS NULL
+            BEGIN
+                ALTER TABLE [CommunityPosts] ADD [ImageUrl] nvarchar(500) NULL;
+            END
+            IF OBJECT_ID(N'[MedicalProfiles]', N'U') IS NOT NULL
+               AND COL_LENGTH('MedicalProfiles', 'AvatarUrl') IS NULL
+            BEGIN
+                ALTER TABLE [MedicalProfiles] ADD [AvatarUrl] nvarchar(500) NULL;
+            END
+            """);
+    }
+    catch when (environment.IsDevelopment())
+    {
+    }
 
     try
     {
@@ -262,6 +302,21 @@ static async Task SeedReferenceDataAsync(IServiceProvider services, IWebHostEnvi
         }
 
         await db.SaveChangesAsync();
+
+        // Bổ sung đầy đủ VideoUrl, PoseAngles, AiConfig cho toàn bộ 15 bài tập (xóa mọi giá trị NULL)
+        var allExercises = await db.Exercises.ToListAsync();
+        var updatedExercises = false;
+        foreach (var ex in allExercises)
+        {
+            if (ExerciseAiCatalog.ApplyTo(ex)) updatedExercises = true;
+        }
+        if (updatedExercises)
+        {
+            await db.SaveChangesAsync();
+            var cache = scope.ServiceProvider.GetService<ICacheService>();
+            if (cache is not null)
+                await cache.RemoveAsync(ExerciseController.AllExercisesCacheKey);
+        }
     }
     catch when (environment.IsDevelopment())
     {

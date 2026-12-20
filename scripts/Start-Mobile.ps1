@@ -64,7 +64,32 @@ try {
         & flutter test
         if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
     }
-    $run = @('run', "--dart-define=API_URL=$ApiUrl")
+    if (-not $Device -or $Device -eq 'android') {
+        $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+        if (Test-Path -LiteralPath $adb) {
+            Write-Host 'Waiting for Android device/emulator to finish booting...'
+            & $adb wait-for-device
+            $online = @(& $adb devices | Select-String '^([^\s]+)\s+device$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if ($online.Count -gt 0) {
+                $Device = $online[0]
+                & $adb -s $Device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+                & $adb -s $Device shell input keyevent KEYCODE_WAKEUP
+                & $adb -s $Device shell wm dismiss-keyguard
+                # Dọn cache tạm và gỡ bản debug cũ khi máy ảo còn ít dung lượng (< 800 MB) để tránh lỗi INSTALL_FAILED_INSUFFICIENT_STORAGE
+                & $adb -s $Device shell pm trim-caches 4096M 2>$null | Out-Null
+                & $adb -s $Device shell 'rm -rf /data/local/tmp/*' 2>$null | Out-Null
+                $dfOut = & $adb -s $Device shell df -k /data 2>$null | Select-Object -Last 1
+                if ($dfOut -match '^\S+\s+\d+\s+\d+\s+(\d+)\s+') {
+                    $availKb = [long]$Matches[1]
+                    if ($availKb -lt 819200) {
+                        Write-Host "Emulator /data low ($([math]::Round($availKb/1024,0)) MB free) - freeing old debug install..." -ForegroundColor Yellow
+                        & $adb -s $Device uninstall vn.fitness.fitness_lifestyle 2>$null | Out-Null
+                    }
+                }
+            }
+        }
+    }
+    $run = @('run', '--no-enable-impeller', "--dart-define=API_URL=$ApiUrl")
     if ($Device) { $run += @('-d', $Device) }
     & flutter @run
     if ($LASTEXITCODE -ne 0) { throw 'Flutter did not start. Check flutter devices and the output above.' }

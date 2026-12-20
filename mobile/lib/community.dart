@@ -100,17 +100,60 @@ class _CommunityViewState extends State<CommunityView> {
       for (final post in _posts)
         Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(post.author, style: const TextStyle(fontWeight: FontWeight.w700)),
-            if (post.updatedAt != null) const Text('Đã sửa', style: TextStyle(fontSize: 12)),
-            const SizedBox(height: 8),
-            Text(post.content),
-            if (post.exerciseName != null)
-              Chip(label: Text('${post.exerciseName} · ${post.reps ?? 0} rep · ${post.durationSeconds ?? 0} giây')),
+            Row(children: [
+              Container(
+                width: 32, height: 32,
+                decoration: BoxDecoration(
+                  color: const Color(0xff1a1e28),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0x14eef0f5)),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  post.author.isEmpty ? 'U' : post.author[0].toUpperCase(),
+                  style: const TextStyle(color: Color(0xffeef0f5), fontWeight: FontWeight.w500),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(
+                    post.author,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xffeef0f5), fontWeight: FontWeight.w500),
+                  ),
+                  if (post.updatedAt != null)
+                    const Text('Đã chỉnh sửa', style: TextStyle(fontSize: 11, color: Color(0xff7a8296))),
+                ]),
+              ),
+            ]),
+            if (post.content.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(post.content, style: const TextStyle(color: Color(0xffeef0f5), height: 1.45)),
+            ),
+            if (post.exerciseName != null) Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Chip(label: Text('${post.exerciseName} · ${post.reps ?? 0} rep · ${post.durationSeconds ?? 0}s')),
+            ),
+            if (FitnessApi.assetUrl(post.imageUrl) case final imgUrl?) Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network(
+                  imgUrl,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
             Wrap(spacing: 6, children: [
               TextButton.icon(onPressed: _busy ? null : () => _action(() async {
                 await widget.api.toggleLike(widget.account, post);
                 await _load();
-              }), icon: Icon(post.liked ? Icons.favorite : Icons.favorite_border), label: Text('${post.likeCount}')),
+              }), icon: Icon(post.liked ? Icons.favorite : Icons.favorite_border, size: 17), label: Text('${post.likeCount}')),
               TextButton(onPressed: _busy ? null : () => _comments(post),
                 child: Text('Bình luận · ${post.commentCount}')),
               if (post.isMine) ...[

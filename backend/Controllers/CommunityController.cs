@@ -12,10 +12,20 @@ namespace FitnessLifestyle.API.Controllers;
 [Authorize]
 [Route("api/community/posts")]
 [RequestSizeLimit(32_000)]
-public sealed class CommunityController(ApplicationDbContext db) : ControllerBase
+public sealed class CommunityController(ApplicationDbContext db, IWebHostEnvironment environment) : ControllerBase
 {
-    public sealed record WritePost(string? Content, int? AnalysisId);
+    private static readonly string[] AllowedImageExtensions = [".jpg", ".jpeg", ".png", ".gif", ".webp"];
+
+    public sealed record WritePost(string? Content, int? AnalysisId, string? ImageUrl = null);
     public sealed record WriteComment(string? Content, bool IsSuggestion);
+
+    public sealed class UploadPostForm
+    {
+        public string? Content { get; set; }
+        public int? AnalysisId { get; set; }
+        public IFormFile? Image { get; set; }
+        public bool RemoveImage { get; set; }
+    }
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int? before, CancellationToken ct)
@@ -26,7 +36,7 @@ public sealed class CommunityController(ApplicationDbContext db) : ControllerBas
         if (before is int cursor) query = query.Where(p => p.Id < cursor);
         var posts = await query.OrderByDescending(p => p.Id).Take(limit + 1)
             .Select(p => new {
-                p.Id, p.Content, p.CreatedAt, p.UpdatedAt,
+                p.Id, p.Content, p.ImageUrl, p.CreatedAt, p.UpdatedAt,
                 Author = p.Author.Username, IsMine = p.AuthorId == userId,
                 LikeCount = p.Likes.Count, Liked = p.Likes.Any(l => l.UserId == userId),
                 CommentCount = p.Comments.Count,
@@ -41,22 +51,59 @@ public sealed class CommunityController(ApplicationDbContext db) : ControllerBas
         if (UserId is not int userId || !await db.Users.AnyAsync(u => u.Id == userId, ct)) return Unauthorized();
         var content = request.Content?.Trim();
         if (string.IsNullOrEmpty(content) || content.Length > 1500) return InvalidContent(1500);
-        var post = new CommunityPost { AuthorId = userId, Content = content, CreatedAt = DateTime.UtcNow };
+        var post = new CommunityPost
+        {
+            AuthorId = userId,
+            Content = content,
+            ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim(),
+            CreatedAt = DateTime.UtcNow
+        };
         if (request.AnalysisId is int analysisId)
         {
-            // Only the author may share a private analysis; persist only the public summary.
-            var summary = await db.WorkoutAnalyses.AsNoTracking()
-                .Where(a => a.Id == analysisId && a.UserId == userId)
-                .Select(a => new { Name = a.Exercise!.Name, a.TotalReps, a.DurationInSeconds })
-                .FirstOrDefaultAsync(ct);
-            if (summary is null) return NotFound(new { message = "Không tìm thấy buổi tập của bạn." });
-            post.ExerciseName = summary.Name;
-            post.Reps = summary.TotalReps;
-            post.DurationSeconds = summary.DurationInSeconds;
+            var attachError = await AttachAnalysisSummaryAsync(post, analysisId, userId, ct);
+            if (attachError is not null) return attachError;
         }
         db.CommunityPosts.Add(post);
         await db.SaveChangesAsync(ct);
-        return Ok(new { post.Id });
+        return Ok(new { post.Id, post.ImageUrl });
+    }
+
+    [HttpPost("upload")]
+    [RequestSizeLimit(10_000_000)]
+    public async Task<IActionResult> CreateWithImage([FromForm] UploadPostForm request, CancellationToken ct)
+    {
+        if (UserId is not int userId || !await db.Users.AnyAsync(u => u.Id == userId, ct)) return Unauthorized();
+
+        var content = request.Content?.Trim() ?? string.Empty;
+        var uploadedFile = GetUploadedImage(request.Image);
+        if (string.IsNullOrEmpty(content) && uploadedFile is null)
+            return BadRequest(new { message = "Vui lòng nhập nội dung bài viết hoặc chọn ảnh buổi tập." });
+        if (content.Length > 1500) return InvalidContent(1500);
+
+        var imageResult = await SaveCommunityImageAsync(uploadedFile, ct);
+        if (!imageResult.Success) return BadRequest(new { message = imageResult.Error });
+
+        var post = new CommunityPost
+        {
+            AuthorId = userId,
+            Content = content,
+            ImageUrl = imageResult.Url,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        if (request.AnalysisId is int analysisId)
+        {
+            var attachError = await AttachAnalysisSummaryAsync(post, analysisId, userId, ct);
+            if (attachError is not null)
+            {
+                DeleteLocalFile(imageResult.Url);
+                return attachError;
+            }
+        }
+
+        db.CommunityPosts.Add(post);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { post.Id, post.ImageUrl });
     }
 
     [HttpPut("{id:int}")]
@@ -73,12 +120,56 @@ public sealed class CommunityController(ApplicationDbContext db) : ControllerBas
         return NoContent();
     }
 
+    [HttpPut("{id:int}/upload")]
+    [RequestSizeLimit(10_000_000)]
+    public async Task<IActionResult> EditWithImage(int id, [FromForm] UploadPostForm request, CancellationToken ct)
+    {
+        if (UserId is not int userId) return Unauthorized();
+        var post = await db.CommunityPosts.FirstOrDefaultAsync(p => p.Id == id && p.AuthorId == userId, ct);
+        if (post is null) return NotFound(new { message = "Bạn chỉ có thể sửa bài của mình." });
+
+        var content = request.Content?.Trim() ?? string.Empty;
+        var uploadedFile = GetUploadedImage(request.Image);
+        var willHaveImage = uploadedFile is not null || (!request.RemoveImage && !string.IsNullOrEmpty(post.ImageUrl));
+
+        if (string.IsNullOrEmpty(content) && !willHaveImage)
+            return BadRequest(new { message = "Bài viết cần có nội dung hoặc ảnh đính kèm." });
+        if (content.Length > 1500) return InvalidContent(1500);
+
+        if (uploadedFile is not null)
+        {
+            var imageResult = await SaveCommunityImageAsync(uploadedFile, ct);
+            if (!imageResult.Success) return BadRequest(new { message = imageResult.Error });
+            var oldImage = post.ImageUrl;
+            post.ImageUrl = imageResult.Url;
+            DeleteLocalFile(oldImage);
+        }
+        else if (request.RemoveImage && !string.IsNullOrEmpty(post.ImageUrl))
+        {
+            var oldImage = post.ImageUrl;
+            post.ImageUrl = null;
+            DeleteLocalFile(oldImage);
+        }
+
+        post.Content = content;
+        post.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { post.Id, post.ImageUrl });
+    }
+
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
         if (UserId is not int userId) return Unauthorized();
+        var post = await db.CommunityPosts.AsNoTracking()
+            .Where(p => p.Id == id && p.AuthorId == userId)
+            .Select(p => new { p.Id, p.ImageUrl })
+            .FirstOrDefaultAsync(ct);
+        if (post is null) return NotFound(new { message = "Bạn chỉ có thể xóa bài của mình." });
+
         var count = await db.CommunityPosts.Where(p => p.Id == id && p.AuthorId == userId).ExecuteDeleteAsync(ct);
         if (count == 0) return NotFound(new { message = "Bạn chỉ có thể xóa bài của mình." });
+        DeleteLocalFile(post.ImageUrl);
         return NoContent();
     }
 
@@ -143,6 +234,65 @@ public sealed class CommunityController(ApplicationDbContext db) : ControllerBas
             c.PostId == id && c.AuthorId == userId).ExecuteDeleteAsync(ct);
         if (count == 0) return NotFound();
         return NoContent();
+    }
+
+    private async Task<IActionResult?> AttachAnalysisSummaryAsync(CommunityPost post, int analysisId, int userId, CancellationToken ct)
+    {
+        // Only the author may share a private analysis; persist only the public summary.
+        var summary = await db.WorkoutAnalyses.AsNoTracking()
+            .Where(a => a.Id == analysisId && a.UserId == userId)
+            .Select(a => new { Name = a.Exercise!.Name, a.TotalReps, a.DurationInSeconds })
+            .FirstOrDefaultAsync(ct);
+        if (summary is null) return NotFound(new { message = "Không tìm thấy buổi tập của bạn." });
+        post.ExerciseName = summary.Name;
+        post.Reps = summary.TotalReps;
+        post.DurationSeconds = summary.DurationInSeconds;
+        return null;
+    }
+
+    private IFormFile? GetUploadedImage(IFormFile? direct)
+    {
+        if (direct is { Length: > 0 }) return direct;
+        if (!Request.HasFormContentType) return null;
+        return Request.Form.Files.FirstOrDefault(f => f.Length > 0);
+    }
+
+    private async Task<(bool Success, string? Url, string? Error)> SaveCommunityImageAsync(IFormFile? file, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0) return (true, null, null);
+        if (file.Length > 10_000_000) return (false, null, "Ảnh không được vượt quá 10MB.");
+        if (!string.IsNullOrWhiteSpace(file.ContentType) && !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            return (false, null, "File tải lên phải là ảnh.");
+
+        var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
+        if (!AllowedImageExtensions.Contains(ext))
+            return (false, null, "Định dạng ảnh hợp lệ: jpg, jpeg, png, gif, webp.");
+
+        var webRoot = string.IsNullOrWhiteSpace(environment.WebRootPath)
+            ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+            : environment.WebRootPath;
+        var folder = Path.Combine(webRoot, "uploads", "community");
+        Directory.CreateDirectory(folder);
+
+        var fileName = $"{Guid.NewGuid():N}{ext}";
+        var fullPath = Path.Combine(folder, fileName);
+        await using var stream = new FileStream(fullPath, FileMode.Create);
+        await file.CopyToAsync(stream, ct);
+        return (true, $"/uploads/community/{fileName}", null);
+    }
+
+    private void DeleteLocalFile(string? relativeUrl)
+    {
+        if (string.IsNullOrWhiteSpace(relativeUrl)) return;
+        if (!relativeUrl.StartsWith("/uploads/community/", StringComparison.OrdinalIgnoreCase)) return;
+
+        var webRoot = string.IsNullOrWhiteSpace(environment.WebRootPath)
+            ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+            : environment.WebRootPath;
+        var relativePath = relativeUrl.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+        var fullPath = Path.Combine(webRoot, relativePath);
+        if (System.IO.File.Exists(fullPath)) System.IO.File.Delete(fullPath);
     }
 
     private int? UserId => int.TryParse(User.FindFirstValue("userId") ??

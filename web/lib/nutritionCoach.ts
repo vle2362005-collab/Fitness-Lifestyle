@@ -146,8 +146,15 @@ export function extractTotals(summary: NutritionSummary | null): NutritionTotals
 }
 
 export function mealValue(value: unknown): MealKey {
-  const num = Number(value);
-  return ([0, 1, 2, 3].includes(num) ? num : 3) as MealKey;
+  if (typeof value === "number" && [0, 1, 2, 3].includes(value)) {
+    return value as MealKey;
+  }
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (raw === "0" || raw === "breakfast" || raw.includes("sáng") || raw.includes("sang")) return 0;
+  if (raw === "1" || raw === "lunch" || raw.includes("trưa") || raw.includes("trua")) return 1;
+  if (raw === "2" || raw === "dinner" || raw.includes("tối") || raw.includes("toi")) return 2;
+  if (raw === "3" || raw === "snack" || raw.includes("phụ") || raw.includes("phu")) return 3;
+  return 3;
 }
 
 export function mealLabel(value: unknown) {

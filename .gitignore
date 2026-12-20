@@ -12,3 +12,5 @@ obj/
 *.tsbuildinfo
 mobile/android/local.properties
 backend/wwwroot/uploads/workout-analyses/
+backend/wwwroot/uploads/community/
+backend/wwwroot/uploads/avatars/

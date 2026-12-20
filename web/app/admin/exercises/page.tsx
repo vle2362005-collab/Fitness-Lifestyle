@@ -2,7 +2,8 @@
 
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { ImagePlus, Pencil, Save, Trash2 } from "lucide-react";
-import { api, toAssetUrl } from "@/services/api";
+import { api } from "@/services/api";
+import { exerciseLocalAsset, exercisePlateColor, resolveExerciseImage } from "@/lib/dacn";
 import type { Exercise } from "@/lib/types";
 
 type ExerciseForm = {
@@ -172,14 +173,41 @@ export default function AdminExercisesPage() {
           <table>
             <thead><tr><th>Ảnh</th><th>Tên</th><th>Nhóm</th><th>Kcal/phút</th><th>Cập nhật ảnh</th><th></th></tr></thead>
             <tbody>
-              {items.map((item) => <tr key={item.id}>
-                <td style={{ width: 96 }}>{item.imageUrl ? <img src={toAssetUrl(item.imageUrl)} alt={item.name} style={{ width: 72, height: 56, objectFit: "cover", borderRadius: 12 }} /> : <span className="badge gray">No image</span>}</td>
+              {items.map((item) => {
+                const imgSrc = resolveExerciseImage(item.name, item.imageUrl);
+                const fallbackSrc = exerciseLocalAsset(item.name);
+                return <tr key={item.id}>
+                <td style={{ width: 120 }}>
+                  {imgSrc ? (
+                    <img
+                      src={imgSrc}
+                      alt={item.name}
+                      onError={(e) => {
+                        if (fallbackSrc && e.currentTarget.src !== window.location.origin + fallbackSrc) {
+                          e.currentTarget.src = fallbackSrc;
+                        }
+                      }}
+                      style={{
+                        width: 104,
+                        height: 60,
+                        objectFit: "contain",
+                        borderRadius: 8,
+                        background: exercisePlateColor(item.name),
+                        padding: 3,
+                        border: "1px solid var(--line)"
+                      }}
+                    />
+                  ) : (
+                    <span className="badge gray">No image</span>
+                  )}
+                </td>
                 <td><strong>{item.name}</strong><br /><span className="muted small">{item.description}</span></td>
                 <td>{item.category}</td>
                 <td>{item.caloriesPerMinute}</td>
                 <td><label className="btn ghost"><ImagePlus size={15} /> Ảnh<input hidden type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && uploadOnlyImage(item.id, e.target.files[0])} /></label></td>
                 <td className="row"><button className="btn secondary" onClick={() => edit(item)}><Pencil size={15} /></button><button className="btn danger" onClick={() => remove(item.id)}><Trash2 size={15} /></button></td>
-              </tr>)}
+              </tr>;
+              })}
               {!items.length && <tr><td colSpan={6}>Chưa có bài tập.</td></tr>}
             </tbody>
           </table>

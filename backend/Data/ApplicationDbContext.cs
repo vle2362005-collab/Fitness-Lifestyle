@@ -31,6 +31,7 @@ public class ApplicationDbContext : DbContext
         {
             e.Property(x => x.Content).HasMaxLength(1500);
             e.Property(x => x.ExerciseName).HasMaxLength(160);
+            e.Property(x => x.ImageUrl).HasMaxLength(500);
             e.HasOne(x => x.Author).WithMany().HasForeignKey(x => x.AuthorId)
                 .OnDelete(DeleteBehavior.Cascade);
         });

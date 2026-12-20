@@ -18,15 +18,20 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     <RequireAdmin>
       <div className="sidebar-layout">
         <aside className="sidebar">
-          <div className="row" style={{ marginBottom: 14 }}>
-            <span className="logo-mark"><BarChart3 size={18} /></span>
-            <div><strong>Trung tâm quản trị</strong><div className="muted small">Bài tập · Dinh dưỡng · Người dùng</div></div>
+          <div style={{ padding: "4px 8px 12px", borderBottom: "1px solid var(--line)", marginBottom: 12 }}>
+            <strong style={{ color: "var(--text-strong)", fontWeight: 500, fontSize: 14 }}>Quản trị hệ thống</strong>
+            <div className="muted small" style={{ marginTop: 2 }}>Bài tập · Thực phẩm · Tài khoản</div>
           </div>
           <nav className="sidebar-links">
             {links.map((link) => {
               const Icon = link.icon;
               const active = link.href === "/admin" ? pathname === "/admin" : pathname.startsWith(link.href);
-              return <Link key={link.href} href={link.href} className={`sidebar-link ${active ? "active" : ""}`}><Icon size={18} /> {link.label}</Link>;
+              return (
+                <Link key={link.href} href={link.href} className={`sidebar-link ${active ? "active" : ""}`}>
+                  <Icon size={16} strokeWidth={1.5} className="muted" />
+                  <span>{link.label}</span>
+                </Link>
+              );
             })}
           </nav>
         </aside>

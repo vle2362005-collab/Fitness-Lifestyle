@@ -52,5 +52,11 @@ public sealed class CoachSessions
         public void Touch() => Interlocked.Exchange(ref lastSeen, DateTime.UtcNow.Ticks);
     }
 
-    public sealed record SavedWorkout(int WorkoutId, int AnalysisId, PoseStep Result, double DurationSeconds);
+    public sealed record SavedWorkout(
+        int WorkoutId,
+        int AnalysisId,
+        PoseStep Result,
+        double DurationSeconds,
+        double CaloriesBurned = 0,
+        string? FeedbackSummary = null);
 }

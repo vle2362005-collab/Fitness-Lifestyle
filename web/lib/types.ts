@@ -112,6 +112,7 @@ export interface MedicalProfile {
   gender: string | number;
   activityLevel: string | number;
   goal: string | number;
+  avatarUrl?: string | null;
   bmi: number;
   bmr: number;
   tdee: number;

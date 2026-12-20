@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace FitnessLifestyle.API.Models
@@ -29,6 +29,9 @@ namespace FitnessLifestyle.API.Models
         public double BMI => Weight / Math.Pow(Height / 100, 2);
         public double BMR { get; set; }
         public double TDEE { get; set; }
+
+        [MaxLength(500)]
+        public string? AvatarUrl { get; set; }
 
         public virtual User? User { get; set; }
     }

@@ -19,12 +19,33 @@ class FitnessApi {
   final HttpClient _client;
   void Function()? onUnauthorized;
 
-  Future<Account> login(String username, String password) async => Account.fromJson(objectFrom(
-    await _request('/api/Auth/login', method: 'POST', body: {'username': username, 'password': password}),
+  static String? assetUrl(String? path) {
+    if (path == null || path.trim().isEmpty) return null;
+    final trimmed = path.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+    final cleanOrigin = origin.endsWith('/') ? origin.substring(0, origin.length - 1) : origin;
+    return trimmed.startsWith('/') ? '$cleanOrigin$trimmed' : '$cleanOrigin/$trimmed';
+  }
+
+  Future<Account> login(String usernameOrEmail, String password) async => Account.fromJson(objectFrom(
+    await _request('/api/Auth/login', method: 'POST', body: {
+      'username': usernameOrEmail,
+      'email': usernameOrEmail,
+      'password': password,
+    }),
   ));
 
-  Future<void> register(String username, String password) async {
-    await _request('/api/Auth/register', method: 'POST', body: {'username': username, 'password': password});
+  Future<String> register(String username, String password, {String? email, String? fullName}) async {
+    final res = await _request('/api/Auth/register', method: 'POST', body: {
+      'username': username,
+      if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
+      if (fullName != null && fullName.trim().isNotEmpty) 'fullName': fullName.trim(),
+      'password': password,
+    });
+    if (res is Json && res['username'] is String) {
+      return res['username'] as String;
+    }
+    return username;
   }
 
   Future<List<WorkoutEntry>> analyses(Account account) async => arrayFrom(
@@ -42,7 +63,24 @@ class FitnessApi {
       ..sort((a, b) => (b.date?.millisecondsSinceEpoch ?? 0).compareTo(a.date?.millisecondsSinceEpoch ?? 0));
   }
 
-  String _name(String name) => name.toLowerCase().trim().replaceAll(RegExp(r'[- ]+'), '');
+  String _name(String name) => name.toLowerCase().trim().replaceAll(RegExp(r'[-–—\s]+'), '');
+  Future<Map<String, String>> remoteExerciseImages() async {
+    final rows = arrayFrom(await _request('/api/Exercise'));
+    final map = <String, String>{};
+    for (final row in rows) {
+      final json = objectFrom(row);
+      final name = json['name'] as String? ?? '';
+      final img = json['imageUrl'] as String? ?? '';
+      if (name.trim().isNotEmpty && img.trim().isNotEmpty) {
+        map[_name(name)] = img.trim();
+      }
+    }
+    return map;
+  }
+
+  String? matchRemoteImage(Exercise exercise, Map<String, String> remoteMap) =>
+      remoteMap[_name(exercise.name)];
+
   Future<int> exerciseId(Exercise exercise) async {
     final rows = arrayFrom(await _request('/api/Exercise'));
     for (final row in rows) {
@@ -52,11 +90,24 @@ class FitnessApi {
     throw const ApiException('Bài tập chưa có trong cơ sở dữ liệu. Kiểm tra đã cập nhật migration.');
   }
 
-  Future<void> logWorkout(Exercise exercise, Account account, int minutes, int reps, int sets) async {
+  Future<void> logWorkout(
+    Exercise exercise,
+    Account account,
+    int minutes,
+    int reps,
+    int sets, {
+    int? durationSeconds,
+  }) async {
     final id = await exerciseId(exercise);
+    final sec = durationSeconds ?? (minutes * 60);
+    final kcal = double.parse((exercise.caloriesPerMin * (sec / 60.0)).toStringAsFixed(1));
     await _request('/api/Workout', method: 'POST', account: account, body: {
-      'exerciseId': id, 'durationMinutes': minutes, 'durationInSeconds': minutes * 60,
-      'reps': reps, 'sets': sets,
+      'exerciseId': id,
+      'durationMinutes': minutes > 0 ? minutes : (sec / 60).ceil().clamp(1, 240),
+      'durationInSeconds': sec,
+      'reps': exercise.isTimeBased ? 0 : reps,
+      'sets': exercise.isTimeBased ? 1 : sets,
+      'caloriesBurned': kcal,
     });
   }
 
@@ -98,8 +149,22 @@ class FitnessApi {
   }
   Future<Json> saveProfile(Account account, Json input) async => objectFrom(objectFrom(
     await _request('/api/Profile', method: 'PUT', account: account, body: input))['profile']);
+  Future<Json> uploadProfileAvatar(Account account, File imageFile) async => objectFrom(objectFrom(
+    await _uploadMultipart('/api/Profile/avatar', account: account, fieldName: 'image', file: imageFile))['profile']);
+  Future<Json?> deleteProfileAvatar(Account account) async {
+    final res = objectFrom(await _request('/api/Profile/avatar', method: 'DELETE', account: account));
+    return res['profile'] is Json ? objectFrom(res['profile']) : null;
+  }
   Future<List<Json>> foods() async => arrayFrom(await _request('/api/Nutrition/foods'))
     .map(objectFrom).toList(growable: false);
+  Future<List<Json>> nutritionLogs(Account account, {String? from, String? to}) async {
+    final params = <String>[
+      if (from != null && from.isNotEmpty) 'from=${Uri.encodeQueryComponent(from)}',
+      if (to != null && to.isNotEmpty) 'to=${Uri.encodeQueryComponent(to)}',
+    ];
+    final path = params.isEmpty ? '/api/Nutrition' : '/api/Nutrition?${params.join('&')}';
+    return arrayFrom(await _request(path, account: account)).map(objectFrom).toList(growable: false);
+  }
   Future<Json> nutrition(Account account, String day) async =>
     objectFrom(await _request('/api/Nutrition/summary?date=$day', account: account));
   Future<void> addMeal(Account account, int foodId, double quantity, String meal, String day) async {
@@ -182,5 +247,72 @@ class FitnessApi {
       throw const ApiException('Không xác thực được HTTPS của máy chủ.');
     }
   }
+  Future<Object?> _uploadMultipart(
+    String path, {
+    required Account account,
+    required String fieldName,
+    required File file,
+  }) async {
+    const timeout = Duration(seconds: 25);
+    try {
+      final base = Uri.parse(origin);
+      if (base.host.isEmpty || (base.scheme != 'http' && base.scheme != 'https')) {
+        throw const ApiException('Địa chỉ API cần là URL HTTP hoặc HTTPS hợp lệ.');
+      }
+      final bytes = await file.readAsBytes();
+      final rawName = file.path.split(RegExp(r'[\\/]')).last;
+      final fileName = rawName.isEmpty ? 'avatar.jpg' : rawName;
+      final lower = fileName.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : lower.endsWith('.gif')
+                  ? 'image/gif'
+                  : 'image/jpeg';
+
+      final boundary = '----FitnessLifestyleBoundary${DateTime.now().millisecondsSinceEpoch}';
+      final headerBytes = utf8.encode(
+        '--$boundary\r\n'
+        'Content-Disposition: form-data; name="$fieldName"; filename="$fileName"\r\n'
+        'Content-Type: $mime\r\n\r\n',
+      );
+      final footerBytes = utf8.encode('\r\n--$boundary--\r\n');
+
+      final request = await _client.openUrl('POST', base.resolve(path)).timeout(timeout);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${account.token}');
+      request.headers.set(HttpHeaders.contentTypeHeader, 'multipart/form-data; boundary=$boundary');
+      request.contentLength = headerBytes.length + bytes.length + footerBytes.length;
+      request.add(headerBytes);
+      request.add(bytes);
+      request.add(footerBytes);
+
+      final response = await request.close().timeout(timeout);
+      final raw = await utf8.decoder.bind(response).join().timeout(timeout);
+      final status = response.statusCode;
+      if (status == 401) onUnauthorized?.call();
+      final success = status >= 200 && status < 300;
+      final Object? data;
+      try { data = raw.isEmpty ? null : jsonDecode(raw); }
+      on FormatException {
+        if (success) rethrow;
+        throw ApiException('API trả lỗi HTTP $status.', status);
+      }
+      if (!success) {
+        final message = data is Json ? data['message'] ?? data['error'] ?? data['title'] : null;
+        throw ApiException(message is String ? message : 'Không tải được ảnh lên máy chủ (HTTP $status).', status);
+      }
+      return data;
+    } on SocketException {
+      throw const ApiException('Chưa kết nối được API. Kiểm tra máy chủ và địa chỉ chạy app.');
+    } on TimeoutException {
+      throw const ApiException('Tải ảnh quá lâu. Bạn có thể thử ảnh nhẹ hơn hoặc thử lại.');
+    } on HandshakeException {
+      throw const ApiException('Không xác thực được HTTPS của máy chủ.');
+    }
+  }
+
   void close() => _client.close(force: true);
 }

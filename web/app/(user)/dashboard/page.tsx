@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { Activity, CalendarDays, Flame, Repeat, Target, Timer, TrendingUp } from "lucide-react";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import { api } from "@/services/api";
+import { isTimeBasedExercise } from "@/lib/dacn";
 import type { WorkoutAnalysis, WorkoutSession } from "@/lib/types";
 
 type DailyWorkoutEntry = {
@@ -59,15 +61,21 @@ function normalizeWorkout(item: WorkoutSession): DailyWorkoutEntry {
     sets: Math.max(0, Number(item.sets || 0)),
     calories: Math.max(0, Number(item.caloriesBurned || 0)),
     accuracy: Math.max(0, Number(item.accuracyScore || 0)),
-    feedback: "Buổi tập được ghi nhận."
+    feedback: "Ghi nhận thủ công"
   };
 }
 
-function accuracyLabel(value: number) {
-  if (!value) return "Chưa có điểm form";
-  if (value >= 85) return "Form đang rất tốt";
-  if (value >= 70) return "Form ổn, cần chỉnh nhẹ";
-  return "Nên ưu tiên sửa tư thế";
+function accuracyDeltaNote(value: number) {
+  if (!value) return "Chưa có phiên chấm AI trong ngày";
+  const diff = Math.round(value - 85);
+  if (diff >= 0) return `+${diff}% so với mốc chuẩn 85%`;
+  return `${diff}% so với mốc chuẩn 85%`;
+}
+
+function formatDuration(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = String(Math.round(seconds % 60)).padStart(2, "0");
+  return `${m}:${s}`;
 }
 
 export default function DashboardPage() {
@@ -98,13 +106,15 @@ export default function DashboardPage() {
 
       setEntries([...analysisEntries, ...standaloneWorkoutEntries].filter((item) => item.durationSeconds > 0 || item.reps > 0));
     } catch (err: any) {
-      setError(err?.message || "Không tải được Dashboard.");
+      setError(err?.message || "Không tải được dữ liệu tổng quan");
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
 
   const dailyEntries = useMemo(
     () => entries.filter((item) => item.date === selectedDate).sort((a, b) => b.key.localeCompare(a.key)),
@@ -117,81 +127,134 @@ export default function DashboardPage() {
     const accuracyItems = dailyEntries.filter((item) => item.accuracy > 0);
     return {
       totalWorkouts: dailyEntries.length,
-      caloriesBurned: dailyEntries.reduce((sum, item) => sum + item.calories, 0),
-      totalMinutes: Math.floor(totalDurationSeconds / 60),
-      totalSecondsRemainder: totalDurationSeconds % 60,
+      caloriesBurned: Math.round(dailyEntries.reduce((sum, item) => sum + item.calories, 0)),
+      totalDurationSeconds,
       totalReps,
       totalSets: dailyEntries.reduce((sum, item) => sum + item.sets, 0),
-      averageAccuracy: accuracyItems.length ? Math.round((accuracyItems.reduce((sum, item) => sum + item.accuracy, 0) / accuracyItems.length) * 10) / 10 : 0
+      averageAccuracy: accuracyItems.length
+        ? Math.round(accuracyItems.reduce((sum, item) => sum + item.accuracy, 0) / accuracyItems.length)
+        : 0
     };
   }, [dailyEntries]);
 
   const workoutDays = useMemo(() => new Set(entries.map((item) => item.date)).size, [entries]);
+  const formattedDay = useMemo(() => new Date(`${selectedDate}T00:00:00`).toLocaleDateString("vi-VN"), [selectedDate]);
 
   return (
-    <section className="page stack">
+    <section className="page stack" style={{ gap: 24 }}>
       <div className="between">
         <div>
-          <h1 className="page-title">Dashboard</h1>
-          <p className="page-subtitle">Tổng hợp số lần lặp, thời gian và điểm tư thế theo ngày tập.</p>
+          <p className="page-eyebrow">Tổng quan hoạt động</p>
+          <h1 className="page-title">Ngày {formattedDay}</h1>
+          <p className="page-subtitle">Thống kê số lần lặp hợp lệ, thời lượng tập và điểm tư thế theo ngày đã chọn</p>
         </div>
-        <div className="row">
-          <label className="label" style={{ minWidth: 180 }}>Ngày tập
-            <input className="input" type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} />
+        <div className="row" style={{ alignItems: "flex-end", gap: 8 }}>
+          <label className="label" style={{ minWidth: 168 }}>
+            Chọn ngày
+            <input
+              className="input mono"
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+            />
           </label>
-          <button className="btn secondary" onClick={load}>Làm mới</button>
+          <button className="btn secondary" onClick={load}>
+            <RefreshCw size={16} strokeWidth={1.5} /> Làm mới
+          </button>
         </div>
       </div>
 
       {error && <div className="notice error">{error}</div>}
-      {loading && <div className="card">Đang tải dữ liệu...</div>}
+      {loading && <div className="card muted">Đang tải dữ liệu tập luyện…</div>}
 
       {!loading && (
         <>
           <div className="grid">
-            {[
-              { label: "Buổi tập trong ngày", value: summary.totalWorkouts, icon: <Activity />, note: "Số phiên đã lưu trong ngày chọn." },
-              { label: "Ngày đã tập", value: workoutDays, icon: <CalendarDays />, note: "Tổng số ngày có hoạt động." },
-              { label: "Calories đốt", value: Math.round(summary.caloriesBurned), icon: <Flame />, note: "Ước tính theo bài tập và thời gian." },
-              { label: "Tổng thời gian", value: `${summary.totalMinutes}:${String(summary.totalSecondsRemainder).padStart(2, "0")}`, icon: <Timer />, note: "Thời gian tập thực tế." },
-              { label: "Tổng reps", value: summary.totalReps, icon: <Repeat />, note: "Số rep đã lưu trong lịch sử." },
-              { label: "Tổng hiệp", value: summary.totalSets, icon: <Target />, note: "Cộng số hiệp đã lưu của từng buổi." },
-              { label: "Điểm form TB", value: `${summary.averageAccuracy || 0}%`, icon: <TrendingUp />, note: accuracyLabel(summary.averageAccuracy) }
-            ].map((kpi) => (
-              <div className="card col-4 kpi" key={kpi.label}>
-                <span className="row">{kpi.icon} {kpi.label}</span>
-                <strong>{kpi.value}</strong>
-                <p className="metric-note">{kpi.note}</p>
-              </div>
-            ))}
+            <div className="card col-3 kpi">
+              <span className="kpi-label">Phiên tập trong ngày</span>
+              <strong>{summary.totalWorkouts}</strong>
+              <p className="metric-note">Tổng tích lũy {workoutDays} ngày có hoạt động</p>
+            </div>
+            <div className="card col-3 kpi">
+              <span className="kpi-label">Tổng reps hoàn tất</span>
+              <strong>{summary.totalReps}</strong>
+              <p className="metric-note">
+                {summary.totalSets} hiệp · thời lượng {formatDuration(summary.totalDurationSeconds)}
+              </p>
+            </div>
+            <div className="card col-3 kpi">
+              <span className="kpi-label">Điểm tư thế trung bình</span>
+              <strong style={{ color: summary.averageAccuracy >= 85 ? "var(--success)" : "var(--text-strong)" }}>
+                {summary.averageAccuracy}%
+              </strong>
+              <p className="metric-note">{accuracyDeltaNote(summary.averageAccuracy)}</p>
+            </div>
+            <div className="card col-3 kpi">
+              <span className="kpi-label">Năng lượng tiêu hao</span>
+              <strong>{summary.caloriesBurned} kcal</strong>
+              <p className="metric-note">Tính theo MET và thời lượng từng bài</p>
+            </div>
           </div>
 
           <div className="card stack">
             <div className="between">
               <div>
-                <h2 className="card-title">Buổi tập ngày {new Date(selectedDate).toLocaleDateString("vi-VN")}</h2>
-                <p className="metric-note">Mỗi dòng là một bài đã được lưu. Hãy xem feedback để biết tư thế cần cải thiện.</p>
+                <h2 className="card-title" style={{ marginBottom: 4 }}>Nhật ký phiên tập ({dailyEntries.length})</h2>
+                <p className="metric-note">Mỗi phiên lưu kèm tỷ lệ rep đạt ngưỡng góc khớp và nhận xét kỹ thuật</p>
               </div>
-              
+              <Link href="/trueformcoach" className="btn secondary compact-btn">
+                Mở AI Coach <ArrowRight size={15} strokeWidth={1.5} />
+              </Link>
             </div>
-            <div className="stack">
-              {dailyEntries.length ? dailyEntries.map((item) => (
-                <div className="card soft" key={item.key}>
-                  <div className="between">
-                    <strong>{item.exerciseName}</strong>
-                    <span className="badge blue">{Math.round(item.accuracy || 0)}% form</span>
-                  </div>
-                  <p className="muted small">{item.feedback || "Đã lưu kết quả tập luyện."}</p>
-                  <div className="row small muted">
-                    <span>{item.reps} reps</span>
-                    <span>{item.sets} sets</span>
-                    
-                    <span>{Math.floor(item.durationSeconds / 60)}:{String(item.durationSeconds % 60).padStart(2, "0")}</span>
-                    <span>{Math.round(item.calories || 0)} kcal</span>
-                  </div>
-                </div>
-              )) : <p className="muted">Ngày này chưa có buổi tập hợp lệ. Vào AI Coach, bấm bắt đầu, tập đúng form rồi kết thúc & lưu.</p>}
-            </div>
+
+            {dailyEntries.length > 0 ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Bài tập</th>
+                      <th>Nguồn ghi</th>
+                      <th>Reps / Hiệp</th>
+                      <th>Thời lượng</th>
+                      <th>Tiêu hao</th>
+                      <th>Điểm tư thế</th>
+                      <th>Ghi chú</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dailyEntries.map((item) => {
+                      const acc = Math.round(item.accuracy || 0);
+                      const dotClass = acc >= 85 ? "ok" : acc >= 70 ? "active" : "warn";
+                      return (
+                        <tr key={item.key}>
+                          <td style={{ color: "var(--text-strong)", fontWeight: 500 }}>{item.exerciseName}</td>
+                          <td className="muted">{item.source === "analysis" ? "AI Coach" : "Thủ công"}</td>
+                          <td className="mono">
+                            {isTimeBasedExercise(item.exerciseName) ? "Giữ thời gian" : `${item.reps} / ${item.sets}`}
+                          </td>
+                          <td className="mono">{formatDuration(item.durationSeconds)}</td>
+                          <td className="mono">{Number(item.calories || 0).toFixed(1)} kcal</td>
+                          <td className="mono">
+                            <span className="row" style={{ gap: 6 }}>
+                              <span className={`status-dot ${dotClass}`} />
+                              {acc}%
+                            </span>
+                          </td>
+                          <td className="muted">{item.feedback || "Đã lưu kết quả"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="card soft between">
+                <span className="muted">Chưa có phiên tập nào trong ngày {formattedDay}</span>
+                <Link href="/exercises" className="btn compact-btn">
+                  Chọn bài tập
+                </Link>
+              </div>
+            )}
           </div>
         </>
       )}

@@ -1,5 +1,6 @@
-﻿using FitnessLifestyle.API.Data;
+using FitnessLifestyle.API.Data;
 using FitnessLifestyle.API.Models;
+using FitnessLifestyle.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -20,32 +21,46 @@ public class FoodDto
 [ApiController]
 public class FoodController : ControllerBase
 {
-    private readonly ApplicationDbContext _context;
+    public const string AllFoodsCacheKey = "foods:all";
+    public static readonly TimeSpan FoodsCacheTtl = TimeSpan.FromHours(12);
 
-    public FoodController(ApplicationDbContext context)
+    private readonly ApplicationDbContext _context;
+    private readonly ICacheService _cache;
+
+    public FoodController(ApplicationDbContext context, ICacheService cache)
     {
         _context = context;
+        _cache = cache;
     }
+
+    private Task<List<Food>> GetAllFoodsCachedAsync(CancellationToken ct) =>
+        _cache.GetOrSetAsync(
+            AllFoodsCacheKey,
+            token => _context.Foods.AsNoTracking().OrderBy(f => f.Name).ToListAsync(token),
+            FoodsCacheTtl,
+            ct);
 
     [HttpGet]
     [AllowAnonymous]
-    public async Task<IActionResult> GetAll([FromQuery] string? search)
+    public async Task<IActionResult> GetAll([FromQuery] string? search, CancellationToken ct)
     {
-        var query = _context.Foods.AsNoTracking().AsQueryable();
+        IEnumerable<Food> foods = await GetAllFoodsCachedAsync(ct);
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var keyword = search.Trim().ToLower();
-            query = query.Where(f => f.Name.ToLower().Contains(keyword));
+            var keyword = search.Trim();
+            foods = foods.Where(f => f.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
         }
 
-        return Ok(await query.OrderBy(f => f.Name).ToListAsync());
+        return Ok(foods.ToList());
     }
 
     [HttpGet("{id:int}")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetById(int id)
+    public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
-        var food = await _context.Foods.AsNoTracking().FirstOrDefaultAsync(f => f.Id == id);
+        var foods = await GetAllFoodsCachedAsync(ct);
+        var food = foods.FirstOrDefault(f => f.Id == id)
+            ?? await _context.Foods.AsNoTracking().FirstOrDefaultAsync(f => f.Id == id, ct);
         return food == null ? NotFound(new { message = "Không tìm thấy món ăn." }) : Ok(food);
     }
 
@@ -68,6 +83,7 @@ public class FoodController : ControllerBase
 
         _context.Foods.Add(food);
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllFoodsCacheKey);
 
         return Ok(new { message = "Thêm món ăn thành công.", food });
     }
@@ -90,6 +106,7 @@ public class FoodController : ControllerBase
         food.ImageUrl = NormalizeNullable(request.ImageUrl);
 
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllFoodsCacheKey);
         return Ok(new { message = "Cập nhật món ăn thành công.", food });
     }
 
@@ -102,6 +119,7 @@ public class FoodController : ControllerBase
 
         _context.Foods.Remove(food);
         await _context.SaveChangesAsync();
+        await _cache.RemoveAsync(AllFoodsCacheKey);
         return Ok(new { message = "Đã xóa món ăn." });
     }
 

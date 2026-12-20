@@ -1,5 +1,6 @@
-﻿using FitnessLifestyle.API.Data;
+using FitnessLifestyle.API.Data;
 using FitnessLifestyle.API.Models;
+using FitnessLifestyle.Coach;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -171,6 +172,7 @@ public class WorkoutController : ControllerBase
 
     private static WorkoutSession BuildSession(int userId, Exercise exercise, LogWorkoutDto request)
     {
+        var isTimeBased = PoseReplay.IsTimeBased(exercise.Name);
         var durationSeconds = Math.Max(0, request.DurationInSeconds ?? request.DurationMinutes * 60);
         var durationMinutes = request.DurationMinutes > 0
             ? request.DurationMinutes
@@ -178,9 +180,11 @@ public class WorkoutController : ControllerBase
 
         if (durationSeconds <= 0) durationSeconds = durationMinutes * 60;
 
+        // Tính Calories chính xác theo số giây thực tế (đặc biệt cho bài giữ thời gian như Plank / Plank gối)
+        var kcalPerMin = exercise.CaloriesPerMinute > 0 ? exercise.CaloriesPerMinute : 4;
         var calculatedCalories = request.CaloriesBurned is > 0
             ? request.CaloriesBurned.Value
-            : exercise.CaloriesPerMinute * durationMinutes;
+            : Math.Round(kcalPerMin * (durationSeconds / 60.0), 1);
 
         var performedAt = request.PerformedAt ?? DateTime.UtcNow;
 
@@ -190,8 +194,8 @@ public class WorkoutController : ControllerBase
             ExerciseId = exercise.Id,
             DurationMinutes = durationMinutes,
             DurationInSeconds = durationSeconds,
-            Reps = Math.Max(0, request.Reps ?? 0),
-            Sets = Math.Max(0, request.Sets ?? 0),
+            Reps = isTimeBased ? 0 : Math.Max(0, request.Reps ?? 0),
+            Sets = isTimeBased ? Math.Max(1, request.Sets ?? 1) : Math.Max(0, request.Sets ?? 0),
             AccuracyScore = Math.Clamp(request.AccuracyScore ?? 0, 0, 100),
             CaloriesBurned = Math.Max(0, calculatedCalories),
             Date = performedAt,

@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'Install .NET 8 SDK first.' }
 $sdks = & dotnet --list-sdks
-if (-not ($sdks -match '^8\.')) { throw 'Install .NET 8 SDK (not only the runtime).' }
+if (-not ($sdks -match '^([89]|[1-9]\d)\.')) { throw 'Install .NET 8+ SDK (not only the runtime).' }
 
 # Supply a connection string through the environment for SQL Authentication.
 if ([string]::IsNullOrWhiteSpace($env:ConnectionStrings__DefaultConnection)) {
